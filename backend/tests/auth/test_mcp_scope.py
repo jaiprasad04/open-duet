@@ -34,7 +34,7 @@ def test_every_registered_tool_has_an_explicit_access_classification():
     assert TOOLS
     for tool in TOOLS:
         level = access.required_level(tool["name"])
-        assert level in ("read", "write"), f"Tool {tool['name']} missing from TOOL_ACCESS"
+        assert level in ("read", "write", "manage"), f"Tool {tool['name']} missing from TOOL_ACCESS"
         assert not tool["name"].startswith("chrome_")
 
 

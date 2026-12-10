@@ -206,6 +206,92 @@ async def handle_set_agent_model(runtime, principal, args):
     return {"id": agent.id, "provider": agent.provider, "model": agent.model, "effort": agent.effort}
 
 
+async def handle_switch_task(runtime, principal, args):
+    async with runtime.session() as db:
+        agent = await _owned_agent(runtime, db, args["agent_id"])
+        thread = await _owned_thread(db, runtime.owner_id, args["thread_id"])
+        if thread.agent_id != agent.id or thread.kind != "chat" or thread.archived_at is not None:
+            raise McpToolError("Conversation not found for this agent.")
+        try:
+            await agent_store.update_agent(db, agent.id, main_thread_id=thread.id)
+        except (agent_store.AgentNotFound, ValueError) as exc:
+            raise McpToolError(str(exc)) from None
+    title, _ = agent_memory.redact_secrets(thread.title or "")
+    return {"agent_id": agent.id, "selected_thread_id": thread.id, "title": title}
+
+
+async def handle_set_thread_model(runtime, principal, args):
+    async with runtime.session() as db:
+        current = await _owned_thread(db, runtime.owner_id, args["thread_id"])
+        turns = await thread_store.list_turns(db, current.id)
+        if any(turn.status == "running" for turn in turns):
+            raise McpToolError("Wait for the current reply to finish before changing this conversation's engine or model.")
+    provider = args.get("provider", current.provider)
+    model = args.get("model", current.model)
+    if provider != current.provider and "model" not in args:
+        model = None
+    effort = args.get("effort", current.effort)
+    if (provider != current.provider or model != current.model) and "effort" not in args:
+        effort = None
+    try:
+        runtime.check_engine_model(provider, model)
+        async with runtime.session() as db:
+            if provider != current.provider:
+                adapter = runtime.adapters.get(provider)
+                if adapter is None:
+                    raise UnknownProvider(provider)
+                thread = await thread_store.set_engine(db, current.id, provider, model, effort, adapter)
+            else:
+                thread = await thread_store.set_model(db, current.id, model, effort=effort)
+    except UnknownProvider:
+        raise McpToolError(f"Unknown engine: {provider}.") from None
+    except EngineModelInvalid as exc:
+        raise McpToolError(str(exc)) from None
+    except thread_store.ThreadBusy:
+        raise McpToolError("Wait for the current reply to finish before changing this conversation's engine.") from None
+    runtime.hub.notify(thread.id)
+    return {"thread_id": thread.id, "provider": thread.provider, "model": thread.model, "effort": thread.effort}
+
+
+async def handle_edit_user_message(runtime, principal, args):
+    thread_id, turn_id, text = args["thread_id"], args["turn_id"], args["text"]
+    if not text.strip():
+        raise McpToolError("Replacement text cannot be blank.")
+    async with runtime.session() as db:
+        await _owned_thread(db, runtime.owner_id, thread_id)
+        turns = await thread_store.list_turns(db, thread_id)
+        if any(turn.status == "running" for turn in turns):
+            raise McpToolError("Wait for the current reply to finish before revising a past turn.")
+        target = await thread_store.get_turn(db, turn_id)
+        if target is None or target.thread_id != thread_id or not target.prompt_text.strip():
+            raise McpToolError("The selected user turn was not found in this conversation.")
+    cap_key = f"session:{principal.session_id}" if principal and principal.session_id else f"owner:{runtime.owner_id}"
+    cap_hit = tracker.try_consume_turn(cap_key)
+    if cap_hit is not None:
+        raise McpToolError(f"Daily MCP turn cap reached ({cap_hit} turns per UTC day). Try again tomorrow.")
+    from app.services import thread_branch
+
+    try:
+        branch = await thread_branch.branch_thread(runtime, thread_id, turn_id)
+    except thread_branch.BranchError as exc:
+        raise McpToolError(str(exc)) from None
+    except thread_store.ThreadNotFound:
+        raise McpToolError("Thread not found.") from None
+    try:
+        turn = await runtime.send_turn(
+            branch.id, text, configuration_allowed=False, setup_allowed=False,
+            person_id=principal.person_id if principal else None,
+            person_label=principal.label if principal and principal.person_id is not None else None,
+            person_is_owner=(principal is None or principal.person_id is None or principal.role == "owner"),
+        )
+    except (ProviderUnavailable, UnknownProvider, SessionBroken, thread_store.ThreadBusy) as exc:
+        async with runtime.session() as db:
+            await thread_store.delete_thread(db, branch.id)
+        runtime.hub.close(branch.id)
+        raise McpToolError(str(exc)) from None
+    return {"thread_id": branch.id, "branched_from_thread_id": thread_id, "turn_id": turn.id}
+
+
 async def handle_list_engines(runtime, principal, args):
     rows = await runtime.engines.describe()
     result = []
@@ -234,6 +320,63 @@ async def handle_read_room(runtime, principal, args):
         events = await thread_store.list_events(db, room.thread_id, after=args.get("after_seq", 0), limit=args.get("limit", 50) + 1)
     projected, next_after, has_more = _collect_bounded_events(events, args.get("after_seq", 0), args.get("limit", 50))
     return {"room_id": args["room_id"], "events": projected, "next_after": next_after, "has_more": has_more}
+
+
+async def handle_wait_for_room(runtime, principal, args):
+    room_id, after = args["room_id"], args.get("after_seq", 0)
+    timeout_s = float(args.get("timeout_s", DEFAULT_WAIT_SECONDS))
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    session_id = principal.session_id if principal else None
+    person_id = principal.person_id if principal else None
+    if not await _session_active(runtime, session_id, person_id):
+        raise AuthRevokedError("Session revoked or expired.")
+    try:
+        detail = await runtime.rooms.detail(room_id)
+    except TeamError as exc:
+        raise McpToolError(str(exc)) from None
+    subscription = runtime.hub.subscribe(detail["thread_id"])
+    try:
+        while True:
+            subscription.wake.clear()
+            try:
+                detail = await runtime.rooms.detail(room_id)
+            except TeamError as exc:
+                raise McpToolError(str(exc)) from None
+            async with runtime.session() as db:
+                events = await thread_store.list_events(db, detail["thread_id"], after=after, limit=101)
+            projected, next_after, has_more = _collect_bounded_events(events, after, 100)
+            dispatches = detail["dispatches"]
+            pending = any(item["status"] in ("queued", "running") for item in dispatches)
+            if not pending:
+                failed = any(item["status"] == "failed" for item in dispatches)
+                return {
+                    "room_id": room_id,
+                    "status": "failed" if failed else "settled",
+                    "dispatches": [{**{key: item.get(key) for key in ("id", "agent_id", "status", "error_code")},
+                                    "reason": agent_memory.redact_secrets(item.get("reason") or "")[0]} for item in dispatches],
+                    "events": projected,
+                    "next_after": next_after,
+                    "has_more": has_more,
+                }
+            remaining = deadline - loop.time()
+            if remaining <= 0 or shutdown.stopping():
+                return {
+                    "room_id": room_id,
+                    "status": "timed-out",
+                    "dispatches": [{**{key: item.get(key) for key in ("id", "agent_id", "status", "error_code")},
+                                    "reason": agent_memory.redact_secrets(item.get("reason") or "")[0]} for item in dispatches],
+                    "events": projected,
+                    "next_after": next_after,
+                    "has_more": has_more,
+                }
+            await subscription.wait(min(remaining, WAIT_RECHECK_SECONDS))
+            if subscription.closed:
+                raise McpToolError("Room no longer exists.")
+            if not await _session_active(runtime, session_id, person_id):
+                raise AuthRevokedError("Device was revoked or expired.")
+    finally:
+        runtime.hub.unsubscribe(subscription)
 
 
 async def handle_create_room(runtime, principal, args):
@@ -324,6 +467,8 @@ async def handle_list_agents(runtime, principal, args: dict) -> dict:
     limit = args.get("limit", 50)
     async with runtime.session() as db:
         agents = await agent_store.list_agents(db, runtime.owner_id, include_archived=False)
+        selected_ids = [agent.main_thread_id for agent in agents[:limit] if agent.main_thread_id is not None]
+        status_map = await thread_store.thread_live_status_map(db, runtime.owner_id, selected_ids) if selected_ids else {}
     items = []
     for agent in agents[:limit]:
         name, _ = agent_memory.redact_secrets(agent.name or "")
@@ -335,6 +480,9 @@ async def handle_list_agents(runtime, principal, args: dict) -> dict:
                 "role": role,
                 "engine": agent.provider,
                 "model": agent.model,
+                "selected_thread_id": agent.main_thread_id,
+                "selected_thread_is_working": bool(status_map.get(agent.main_thread_id, {}).get("is_working", False)),
+                "selected_thread_is_waiting": bool(status_map.get(agent.main_thread_id, {}).get("is_waiting", False)),
             }
         )
     return {"agents": items, "has_more": len(agents) > limit}
@@ -442,6 +590,13 @@ async def handle_create_thread(runtime, principal, args: dict) -> dict:
         raise McpToolError("This agent is archived; unarchive it first.") from None
     except (UnknownProvider, EngineModelInvalid, ValueError, OSError) as exc:
         raise McpToolError(str(exc)) from None
+    if args.get("select", True):
+        async with runtime.session() as db:
+            agent = await _owned_agent(runtime, db, agent_id)
+            try:
+                await agent_store.update_agent(db, agent.id, main_thread_id=thread.id)
+            except (agent_store.AgentNotFound, ValueError) as exc:
+                raise McpToolError(str(exc)) from None
     return {
         "thread_id": thread.id,
         "agent_id": thread.agent_id,
@@ -611,9 +766,13 @@ HANDLERS = {
     "create_agent": handle_create_agent,
     "update_agent_profile": handle_update_agent_profile,
     "set_agent_model": handle_set_agent_model,
+    "switch_task": handle_switch_task,
+    "set_thread_model": handle_set_thread_model,
+    "edit_user_message": handle_edit_user_message,
     "list_engines": handle_list_engines,
     "list_rooms": handle_list_rooms,
     "read_room": handle_read_room,
+    "wait_for_room": handle_wait_for_room,
     "create_room": handle_create_room,
     "update_room": handle_update_room,
     "post_room_message": handle_post_room_message,

@@ -6,9 +6,9 @@ You can connect external AI clients—such as **Claude Code**, **Cursor**, **Cod
 
 - **Read access (`mcp`, default):** list agents and rooms, read safe agent profiles and redacted conversation or room events, list available engines, search conversations, check server status, and wait on active threads.
 - **Conversation access (`mcp_write`, opt-in at creation):** also create and rename conversations, send messages, and stop a running turn.
-- **Management access (`mcp_manage`, opt-in at creation):** also create and edit agents, change their default engine and model, and create or edit shared rooms. New agents use ask-first approvals and have no assigned workspace. Room messages start restricted-origin work.
+- **Management access (`mcp_manage`, opt-in at creation):** also create and edit agents, switch an agent's selected conversation, change its default engine and model, change an idle conversation's engine/model, revise a past user turn by branching, and create or edit shared rooms. New agents use ask-first approvals and have no assigned workspace. Room messages start restricted-origin work.
 
-The complete tool set is `list_agents`, `get_agent_profile`, `create_agent`, `update_agent_profile`, `set_agent_model`, `list_engines`, `list_rooms`, `read_room`, `create_room`, `update_room`, `post_room_message`, `list_threads`, `read_thread`, `search`, `get_status`, `create_thread`, `rename_thread`, `send_message`, `wait_for_thread`, and `stop_thread`. The server only advertises tools allowed by the token's scope.
+The complete tool set is `list_agents`, `get_agent_profile`, `create_agent`, `update_agent_profile`, `set_agent_model`, `switch_task`, `set_thread_model`, `edit_user_message`, `list_engines`, `list_rooms`, `read_room`, `wait_for_room`, `create_room`, `update_room`, `post_room_message`, `list_threads`, `read_thread`, `search`, `get_status`, `create_thread`, `rename_thread`, `send_message`, `wait_for_thread`, and `stop_thread`. The server only advertises tools allowed by the token's scope. Rooms have one shared conversation each; unlike agent chats, they do not have selectable alternate conversations.
 
 ## Safety Boundaries (Never Permitted Over MCP)
 
