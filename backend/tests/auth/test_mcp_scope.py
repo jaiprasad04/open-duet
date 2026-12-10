@@ -48,6 +48,7 @@ def test_unclassified_tool_and_chrome_tools_are_refused_to_everyone():
 def test_mcp_scopes_never_widen_to_chat_and_unknown_scope_grants_nothing():
     assert store.parse_scopes(store.scopes_for("mcp")) == ("mcp",)
     assert store.parse_scopes(store.scopes_for("mcp_write")) == ("mcp", "mcp_write")
+    assert store.parse_scopes(store.scopes_for("mcp_manage")) == ("mcp", "mcp_write", "mcp_manage")
     assert store.parse_scopes(store.scopes_for("chrome")) == ("chrome", "chat")
     assert store.parse_scopes(store.scopes_for("nonexistent_scope")) == ()
 

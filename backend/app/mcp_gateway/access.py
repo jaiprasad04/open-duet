@@ -1,16 +1,17 @@
 """Access table and scope enforcement for the outward MCP gateway (BL-192).
 
-Every tool must have an explicit entry in TOOL_ACCESS (`read` or `write`).
+Every tool must have an explicit entry in TOOL_ACCESS (`read`, `write`, or `manage`).
 An unclassified tool — or any chrome_* / admin / approval / delete tool — is
 always refused to every caller regardless of scope.
 """
 
 from typing import Literal
 
-AccessLevel = Literal["read", "write"]
+AccessLevel = Literal["read", "write", "manage"]
 
 TOOL_ACCESS: dict[str, AccessLevel] = {
     "list_agents": "read",
+    "get_agent_profile": "read",
     "list_threads": "read",
     "read_thread": "read",
     "search": "read",
@@ -19,6 +20,16 @@ TOOL_ACCESS: dict[str, AccessLevel] = {
     "create_thread": "write",
     "send_message": "write",
     "stop_thread": "write",
+    "rename_thread": "write",
+    "list_engines": "read",
+    "list_rooms": "read",
+    "read_room": "read",
+    "post_room_message": "write",
+    "create_agent": "manage",
+    "update_agent_profile": "manage",
+    "set_agent_model": "manage",
+    "create_room": "manage",
+    "update_room": "manage",
 }
 
 
@@ -31,6 +42,8 @@ def required_level(tool_name: str) -> AccessLevel | None:
 
 def token_access_level(scopes: tuple[str, ...]) -> AccessLevel:
     """Highest MCP access level held by `scopes`."""
+    if "mcp_manage" in scopes or "admin" in scopes:
+        return "manage"
     if "mcp_write" in scopes or "admin" in scopes:
         return "write"
     return "read"
@@ -41,12 +54,14 @@ def scopes_allow_tool(scopes: tuple[str, ...], tool_name: str) -> bool:
     level = required_level(tool_name)
     if level is None:
         return False
-    has_read = "mcp" in scopes or "mcp_write" in scopes or "admin" in scopes
+    has_read = "mcp" in scopes or "mcp_write" in scopes or "mcp_manage" in scopes or "admin" in scopes
     if not has_read:
         return False
     if level == "read":
         return True
-    return "mcp_write" in scopes or "admin" in scopes
+    if level == "manage":
+        return "mcp_manage" in scopes or "admin" in scopes
+    return "mcp_write" in scopes or "mcp_manage" in scopes or "admin" in scopes
 
 
 def scope_refusal(tool_name: str) -> str:
@@ -58,6 +73,11 @@ def scope_refusal(tool_name: str) -> str:
         return (
             f"This token is read only: {tool_name} modifies or runs conversations. "
             "Make a new device token in Settings with 'Can send messages' access."
+        )
+    if level == "manage":
+        return (
+            f"This token cannot manage agents or rooms: {tool_name} requires MCP management access. "
+            "Make a new device token in Settings with 'Manage agents and rooms' access."
         )
     return (
         f"This token lacks MCP read access required for {tool_name}. "

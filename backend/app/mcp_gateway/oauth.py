@@ -133,7 +133,7 @@ async def create_authorization_grant(
     label: str,
 ) -> str:
     """Create a pending 5-minute AuthSession and return a sealed single-use code."""
-    scope = "mcp_write" if scope_choice == "mcp_write" else "mcp"
+    scope = scope_choice if scope_choice in {"mcp", "mcp_write", "mcp_manage"} else "mcp"
     raw_token, session = await store.create_session(
         db, kind="device", label=store.clean_label(label or "OAuth MCP Client"), scopes=store.scopes_for(scope)
     )

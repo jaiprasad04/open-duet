@@ -27,6 +27,6 @@ test('a device row says the same from its scopes, and admin wins', () => {
 test('the Access menu offers every scope the server accepts, once', () => {
   assert.deepEqual(
     PAIRING_CHOICES.map((choice) => choice.value).sort(),
-    ['admin', 'chat', 'chrome', 'files', 'manage', 'mcp', 'mcp_write'],
+    ['admin', 'chat', 'chrome', 'files', 'manage', 'mcp', 'mcp_manage', 'mcp_write'],
   );
 });

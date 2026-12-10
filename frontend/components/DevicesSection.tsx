@@ -45,7 +45,7 @@ function OpenCode({ code, onDone }: { code: PairingCode; onDone: () => void }) {
   const origin = appServerOrigin(window.location.origin, API_BASE);
   const link = `${window.location.origin}/pair#code=${encodeURIComponent(code.display_code)}`;
   const appLink = appPairLink(origin, code.display_code);
-  const isMcp = code.scope === "mcp" || code.scope === "mcp_write";
+  const isMcp = code.scope === "mcp" || code.scope === "mcp_write" || code.scope === "mcp_manage";
   const isChrome = code.scope === "chrome";
   return (
     <div className="space-y-3 rounded-md border border-line p-4" aria-live="polite">

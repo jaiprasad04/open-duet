@@ -43,7 +43,7 @@ def parse_scopes(value: str) -> tuple[str, ...]:
 
 def scopes_for(scope: str) -> str:
     """'admin' includes everything; 'chat' is chat only; 'files' is chat plus reading workspace files;
-    'manage' is chat and files plus creating and editing agents; 'mcp'/'mcp_write' stay within /api/v1/mcp;
+    'manage' is chat and files plus creating and editing agents; MCP scopes stay within /api/v1/mcp;
     'chrome' reaches /api/v1/chrome/* and chat routes. An unrecognised scope grants nothing."""
     if scope == "admin":
         return "admin chat files"
@@ -53,6 +53,7 @@ def scopes_for(scope: str) -> str:
         "manage": "chat files manage",
         "mcp": "mcp",
         "mcp_write": "mcp mcp_write",
+        "mcp_manage": "mcp mcp_write mcp_manage",
         "chrome": "chrome chat",
     }.get(scope, "")
 

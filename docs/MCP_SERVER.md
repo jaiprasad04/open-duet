@@ -4,18 +4,21 @@ You can connect external AI clients—such as **Claude Code**, **Cursor**, **Cod
 
 ## What External Clients Can Do
 
-- **Read access (`mcp`, default):** list agents (`list_agents`, without prompts or workspace paths), list conversations (`list_threads`), read redacted conversation events (`read_thread`), search conversations (`search`), check server status (`get_status`), and wait on active threads (`wait_for_thread`).
-- **Write access (`mcp_write`, opt-in at creation):** also create new conversations (`create_thread`), send messages (`send_message`), and stop a running turn (`stop_thread`).
+- **Read access (`mcp`, default):** list agents and rooms, read safe agent profiles and redacted conversation or room events, list available engines, search conversations, check server status, and wait on active threads.
+- **Conversation access (`mcp_write`, opt-in at creation):** also create and rename conversations, send messages, and stop a running turn.
+- **Management access (`mcp_manage`, opt-in at creation):** also create and edit agents, change their default engine and model, and create or edit shared rooms. New agents use ask-first approvals and have no assigned workspace. Room messages start restricted-origin work.
+
+The complete tool set is `list_agents`, `get_agent_profile`, `create_agent`, `update_agent_profile`, `set_agent_model`, `list_engines`, `list_rooms`, `read_room`, `create_room`, `update_room`, `post_room_message`, `list_threads`, `read_thread`, `search`, `get_status`, `create_thread`, `rename_thread`, `send_message`, `wait_for_thread`, and `stop_thread`. The server only advertises tools allowed by the token's scope.
 
 ## Safety Boundaries (Never Permitted Over MCP)
 
-- External MCP tokens **cannot** answer approval cards, modify "Always allow" rules, edit agent instructions/folders/settings, read secrets or connected-app tokens, delete conversations, or use `chrome_*` browser extension tools.
+- External MCP tokens **cannot** answer approval cards, modify "Always allow" rules, edit agent folders or private settings, read system instructions, workspace paths, secrets or connected-app tokens, delete conversations, or use `chrome_*` browser extension tools.
 - When an agent pauses on a tool approval, `wait_for_thread` returns `needs-person` so you can review and answer inside the Suparagent app.
 
 ## Connecting with a Pairing Token
 
 1. In Suparagent Web UI, open **Settings → Devices**.
-2. Under **Access**, select **Outside AI app (MCP, read only)** (or **MCP, can send messages**), then click **Create pairing code**.
+2. Under **Access**, select read-only, conversation access, or management access, then click **Create pairing code**. Management access is for agent and shared-room changes.
 3. Exchange the one-time code for an `ods_` device token (`POST /api/v1/auth/pair`), then register your client:
 
 ```sh
@@ -45,3 +48,13 @@ Point your connector at `https://your-server/api/v1/mcp`. Discovery documents at
 ## Revoking Access
 
 Open **Settings → Devices** and click **Revoke** beside any MCP device. Active `wait_for_thread` streams terminate and future calls return `401` immediately.
+
+## Stdio bridge
+
+For MCP clients that require stdio, run the included bridge from a source checkout:
+
+```sh
+OPEN_DUET_MCP_URL=https://your-server OPEN_DUET_MCP_TOKEN=ods_your_token npm --prefix desktop run mcp:stdio
+```
+
+Configure the client to launch `node` with `desktop/src/mcp-stdio.js`, and pass `OPEN_DUET_MCP_URL` and `OPEN_DUET_MCP_TOKEN` through its environment. The bridge forwards JSON-RPC messages to the same authenticated HTTP endpoint; it does not store or print the token.

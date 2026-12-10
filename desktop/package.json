@@ -15,6 +15,7 @@
     "start": "node scripts/launch.js start",
     "dev": "node scripts/launch.js dev",
     "doctor": "node scripts/doctor.js",
+    "mcp:stdio": "node src/mcp-stdio.js",
     "test": "node --test \"test/*.test.js\"",
     "e2e": "node e2e/run.js",
     "e2e:smoke": "node e2e/source-smoke.js",

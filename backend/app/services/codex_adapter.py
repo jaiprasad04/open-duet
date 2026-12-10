@@ -128,7 +128,7 @@ def codex_policy(mode: str | None, tools: bool, computer: bool = False) -> Codex
         # network and the whole hosted sandbox, which is the boundary there.
         return CodexPolicy("untrusted", "danger-full-access", "dangerFullAccess", "user")
     if mode == "approve_for_me":
-        # OpenMausBot's native reviewer mode: Codex reviews requests while its
+        # Native review mode: Codex reviews requests while its
         # workspace-write sandbox and on-request approval policy stay enabled.
         return CodexPolicy("on-request", "workspace-write", "workspaceWrite", "auto_review")
     return CodexPolicy("untrusted", "workspace-write", "workspaceWrite", "user")

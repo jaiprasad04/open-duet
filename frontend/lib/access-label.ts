@@ -1,6 +1,6 @@
 // What a pairing code or a paired device may do, in words (docs/AUTH.md). No runtime imports, so node tests can load it.
 
-export type PairingScope = "admin" | "chat" | "files" | "manage" | "mcp" | "mcp_write" | "chrome";
+export type PairingScope = "admin" | "chat" | "files" | "manage" | "mcp" | "mcp_write" | "mcp_manage" | "chrome";
 
 /** The pairing-code choices in the order the Access menu lists them. */
 export const PAIRING_CHOICES: { value: PairingScope; label: string }[] = [
@@ -9,6 +9,7 @@ export const PAIRING_CHOICES: { value: PairingScope; label: string }[] = [
   { value: "manage", label: "Chat, files and agents (create and edit agents, open files)" },
   { value: "mcp", label: "Outside AI app (MCP, read only)" },
   { value: "mcp_write", label: "Outside AI app (MCP, can send messages)" },
+  { value: "mcp_manage", label: "Outside AI app (MCP, manage agents and rooms)" },
   { value: "chrome", label: "Chrome extension (side-panel chat and shared tabs)" },
   { value: "admin", label: "Full access (settings, devices)" },
 ];
@@ -19,10 +20,12 @@ function describe(
   manage: boolean,
   mcp = false,
   mcpWrite = false,
+  mcpManage = false,
   chrome = false,
 ): string {
   if (admin) return "full access";
   if (chrome) return "chrome extension and chat";
+  if (mcpManage) return "MCP manage agents and rooms";
   if (mcpWrite) return "MCP read and send messages";
   if (mcp) return "MCP read only";
   if (manage) return "chat, files and agents";
@@ -37,6 +40,7 @@ export function codeAccess(scope: PairingScope): string {
     scope === "manage",
     scope === "mcp",
     scope === "mcp_write",
+    scope === "mcp_manage",
     scope === "chrome",
   );
   return text.charAt(0).toUpperCase() + text.slice(1);
@@ -50,6 +54,7 @@ export function deviceAccess(scopes: string[]): string {
     scopes.includes("manage"),
     scopes.includes("mcp"),
     scopes.includes("mcp_write"),
+    scopes.includes("mcp_manage"),
     scopes.includes("chrome"),
   );
 }

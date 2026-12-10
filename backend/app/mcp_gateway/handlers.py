@@ -32,6 +32,8 @@ from app.services.thread_runtime import (
     UnknownAgent,
     UnknownProvider,
 )
+from app.services.engine_registry import InvalidModel, UnknownEngine
+from app.team.service import TeamError, team_for
 
 WAIT_RECHECK_SECONDS = 5.0
 
@@ -89,6 +91,24 @@ def validate_tool_arguments(tool_name: str, arguments) -> dict:
     for key, value in arguments.items():
         spec = props[key]
         kind = spec["type"]
+        kinds = kind if isinstance(kind, list) else [kind]
+        if value is None and "null" in kinds:
+            cleaned[key] = None
+            continue
+        kind = next((candidate for candidate in kinds if candidate != "null"), kinds[0])
+        if kind == "array":
+            if not isinstance(value, list):
+                raise McpToolError(f"Field '{key}' must be an array.")
+            if len(value) < spec.get("minItems", 0) or len(value) > spec.get("maxItems", 100):
+                raise McpToolError(f"Field '{key}' has an invalid number of items.")
+            item_spec = spec.get("items", {})
+            item_type = item_spec.get("type")
+            if item_type == "integer":
+                value = [_validate_int(item, minimum=item_spec.get("minimum"), field=key) for item in value]
+            if spec.get("uniqueItems") and len(set(value)) != len(value):
+                raise McpToolError(f"Field '{key}' must not contain duplicates.")
+            cleaned[key] = value
+            continue
         if kind == "integer":
             cleaned[key] = _validate_int(
                 value, minimum=spec.get("minimum"), maximum=spec.get("maximum"), field=key
@@ -105,7 +125,158 @@ def validate_tool_arguments(tool_name: str, arguments) -> dict:
             cleaned[key] = _validate_str(
                 value, min_len=spec.get("minLength", 0), max_len=spec.get("maxLength", 20_000), field=key
             )
+            if "enum" in spec and cleaned[key] not in spec["enum"]:
+                raise McpToolError(f"Field '{key}' must be one of: {', '.join(spec['enum'])}.")
     return cleaned
+
+
+async def _owned_agent(runtime, db, agent_id: int):
+    agent = await agent_store.get_agent(db, agent_id)
+    if agent is None or agent.owner_id != runtime.owner_id or agent.archived_at is not None:
+        raise McpToolError("Agent not found.")
+    return agent
+
+
+async def handle_get_agent_profile(runtime, principal, args):
+    async with runtime.session() as db:
+        agent = await _owned_agent(runtime, db, args["agent_id"])
+        name, _ = agent_memory.redact_secrets(agent.name or "")
+        title, _ = agent_memory.redact_secrets(agent.title or "")
+        description, _ = agent_memory.redact_secrets(agent.description or "")
+    return {"id": agent.id, "name": name, "title": title, "description": description,
+            "provider": agent.provider, "model": agent.model, "effort": agent.effort,
+            "approval_mode": agent.approval_mode, "has_instructions": bool(agent.instructions)}
+
+
+async def handle_create_agent(runtime, principal, args):
+    provider = args.get("provider", "claude")
+    model = args.get("model")
+    try:
+        runtime.engines.check_model(provider, model)
+        async with runtime.session() as db:
+            agent = await agent_store.create_agent(
+                db, owner_id=runtime.owner_id, name=args["name"], title=args.get("title"),
+                description=args.get("description"), instructions=args["instructions"],
+                provider=provider, model=model, approval_mode="ask", workspace_path=None,
+            )
+    except (UnknownProvider, EngineModelInvalid, UnknownEngine, InvalidModel, ValueError, agent_store.AgentNameTaken) as exc:
+        raise McpToolError(str(exc)) from None
+    clean_name, _ = agent_memory.redact_secrets(agent.name or "")
+    return {"id": agent.id, "name": clean_name, "provider": agent.provider, "model": agent.model}
+
+
+async def handle_update_agent_profile(runtime, principal, args):
+    values = {key: args[key] for key in ("name", "title", "description", "instructions") if key in args}
+    if not values:
+        raise McpToolError("Provide at least one profile field to update.")
+    try:
+        async with runtime.session() as db:
+            await _owned_agent(runtime, db, args["agent_id"])
+            agent = await agent_store.update_agent(db, args["agent_id"], **values)
+    except (ValueError, agent_store.AgentNotFound, agent_store.AgentNameTaken) as exc:
+        raise McpToolError(str(exc)) from None
+    clean = lambda value: agent_memory.redact_secrets(value or "")[0]
+    return {"id": agent.id, "name": clean(agent.name), "title": clean(agent.title), "description": clean(agent.description)}
+
+
+async def handle_set_agent_model(runtime, principal, args):
+    provider, model = args["provider"], args.get("model")
+    try:
+        runtime.engines.check_model(provider, model)
+        async with runtime.session() as db:
+            current = await _owned_agent(runtime, db, args["agent_id"])
+        current_values = {"provider": provider, "model": model}
+        if "effort" in args:
+            current_values["effort"] = args["effort"]
+        elif provider != current.provider or model != current.model:
+            current_values["effort"] = None
+        if provider != current.provider:
+            attached_computer = await runtime.computers.for_agent(current.id)
+            if attached_computer is not None and not runtime.engines.capabilities(provider).computers:
+                raise McpToolError("This agent has a computer; the selected engine cannot run its tools. Remove the computer first.")
+            async with runtime.session() as db:
+                team = await team_for(db, current.owner_id)
+            if team is not None and team.lead_agent_id == current.id and not runtime.engines.capabilities(provider).mcp:
+                raise McpToolError("A lead agent needs an engine with team tools.")
+        async with runtime.session() as db:
+            await _owned_agent(runtime, db, args["agent_id"])
+            agent = await agent_store.update_agent(db, args["agent_id"], **current_values)
+    except (UnknownProvider, EngineModelInvalid, UnknownEngine, InvalidModel, ValueError, agent_store.AgentNotFound) as exc:
+        raise McpToolError(str(exc)) from None
+    return {"id": agent.id, "provider": agent.provider, "model": agent.model, "effort": agent.effort}
+
+
+async def handle_list_engines(runtime, principal, args):
+    rows = await runtime.engines.describe()
+    result = []
+    for item in rows if isinstance(rows, list) else []:
+        if not isinstance(item, dict):
+            continue
+        clean = lambda value: agent_memory.redact_secrets(value or "")[0]
+        result.append({"id": clean(item.get("id")), "label": clean(item.get("label")), "available": bool(item.get("available")),
+                       "models": [{"id": clean(m.get("id")), "label": clean(m.get("label"))} for m in item.get("models", []) if isinstance(m, dict)]})
+    return {"engines": result}
+
+
+async def handle_list_rooms(runtime, principal, args):
+    rooms = await runtime.rooms.list()
+    return {"rooms": [{"id": r["id"], "name": r["name"], "bulletin": agent_memory.redact_secrets(r["bulletin"] or "")[0],
+                       "default_responder_kind": r["default_responder_kind"], "default_responder_agent_id": r["default_responder_agent_id"],
+                       "last_seq": r["last_seq"], "members": [{"agent_id": m["agent_id"], "name": agent_memory.redact_secrets(m["name"])[0], "held": m["held"]} for m in r["members"]]} for r in rooms]}
+
+
+async def handle_read_room(runtime, principal, args):
+    async with runtime.session() as db:
+        try:
+            room = await runtime.rooms.get(db, args["room_id"])
+        except TeamError as exc:
+            raise McpToolError(str(exc)) from None
+        events = await thread_store.list_events(db, room.thread_id, after=args.get("after_seq", 0), limit=args.get("limit", 50) + 1)
+    projected, next_after, has_more = _collect_bounded_events(events, args.get("after_seq", 0), args.get("limit", 50))
+    return {"room_id": args["room_id"], "events": projected, "next_after": next_after, "has_more": has_more}
+
+
+async def handle_create_room(runtime, principal, args):
+    try:
+        room = await runtime.rooms.create(args)
+    except TeamError as exc:
+        raise McpToolError(str(exc)) from None
+    return {"id": room["id"], "name": room["name"], "member_ids": [m["agent_id"] for m in room["members"]]}
+
+
+async def handle_update_room(runtime, principal, args):
+    data = {key: args[key] for key in ("name", "bulletin", "member_ids", "expected_member_ids", "default_responder_kind", "default_responder_agent_id") if key in args}
+    try:
+        room = await runtime.rooms.update(args["room_id"], data)
+    except TeamError as exc:
+        raise McpToolError(str(exc)) from None
+    return {"id": room["id"], "name": room["name"], "member_ids": [m["agent_id"] for m in room["members"]]}
+
+
+async def handle_post_room_message(runtime, principal, args):
+    try:
+        async with runtime.session() as db:
+            await runtime.rooms.get(db, args["room_id"])
+    except TeamError as exc:
+        raise McpToolError(str(exc)) from None
+    cap_key = f"session:{principal.session_id}" if principal and principal.session_id else f"owner:{runtime.owner_id}"
+    cap_hit = tracker.try_consume_turn(cap_key)
+    if cap_hit is not None:
+        raise McpToolError(f"Daily MCP turn cap reached ({cap_hit} turns per UTC day). Try again tomorrow.")
+    try:
+        seq = await runtime.rooms.post(args["room_id"], args["message"], author={"kind": "person", "label": "External MCP client"}, source={"origin": "outside"})
+        await runtime.rooms.tick()
+    except TeamError as exc:
+        raise McpToolError(str(exc)) from None
+    return {"room_id": args["room_id"], "event_seq": seq}
+
+
+async def handle_rename_thread(runtime, principal, args):
+    async with runtime.session() as db:
+        thread = await _owned_thread(db, runtime.owner_id, args["thread_id"])
+        await thread_store.rename_thread(db, thread.id, args["title"])
+    title, _ = agent_memory.redact_secrets(args["title"])
+    return {"thread_id": thread.id, "title": title}
 
 
 async def _owned_thread(db: AsyncSession, owner_id: str, thread_id: int):
@@ -436,6 +607,16 @@ async def handle_stop_thread(runtime, principal, args: dict) -> dict:
 
 HANDLERS = {
     "list_agents": handle_list_agents,
+    "get_agent_profile": handle_get_agent_profile,
+    "create_agent": handle_create_agent,
+    "update_agent_profile": handle_update_agent_profile,
+    "set_agent_model": handle_set_agent_model,
+    "list_engines": handle_list_engines,
+    "list_rooms": handle_list_rooms,
+    "read_room": handle_read_room,
+    "create_room": handle_create_room,
+    "update_room": handle_update_room,
+    "post_room_message": handle_post_room_message,
     "list_threads": handle_list_threads,
     "read_thread": handle_read_thread,
     "search": handle_search,
@@ -444,6 +625,7 @@ HANDLERS = {
     "send_message": handle_send_message,
     "wait_for_thread": handle_wait_for_thread,
     "stop_thread": handle_stop_thread,
+    "rename_thread": handle_rename_thread,
 }
 
 

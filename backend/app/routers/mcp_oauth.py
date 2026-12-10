@@ -37,7 +37,7 @@ async def protected_resource_metadata(request: Request):
             "resource": f"{origin}/api/v1/mcp",
             "authorization_servers": [origin],
             "bearer_methods_supported": ["header"],
-            "scopes_supported": ["mcp", "mcp_write"],
+            "scopes_supported": ["mcp", "mcp_write", "mcp_manage"],
         },
         headers=_CORS_HEADERS,
     )
@@ -56,7 +56,7 @@ async def authorization_server_metadata(request: Request):
             "grant_types_supported": ["authorization_code"],
             "code_challenge_methods_supported": ["S256"],
             "token_endpoint_auth_methods_supported": ["none"],
-            "scopes_supported": ["mcp", "mcp_write"],
+            "scopes_supported": ["mcp", "mcp_write", "mcp_manage"],
         },
         headers=_CORS_HEADERS,
     )
@@ -117,8 +117,9 @@ async def oauth_authorize_screen(
         f"<input type='hidden' name='redirect_uri' value='{html.escape(redirect_uri or '')}' />"
         f"<input type='hidden' name='code_challenge' value='{html.escape(code_challenge or '')}' />"
         f"<input type='hidden' name='state' value='{html.escape(state or '')}' />"
-        "<label><input type='radio' name='scope' value='mcp' checked /> Read only (recommended)</label><br/>"
-        "<label><input type='radio' name='scope' value='mcp_write' /> Can send messages</label><br/>"
+        f"<label><input type='radio' name='scope' value='mcp' {'checked' if scope not in ('mcp_write', 'mcp_manage') else ''}/> Read only</label><br/>"
+        f"<label><input type='radio' name='scope' value='mcp_write' {'checked' if scope == 'mcp_write' else ''}/> Send messages</label><br/>"
+        f"<label><input type='radio' name='scope' value='mcp_manage' {'checked' if scope == 'mcp_manage' else ''}/> Manage agents and rooms</label><br/>"
         "<button type='submit'>Approve</button>"
         "</form></body></html>"
     )

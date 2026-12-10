@@ -79,7 +79,7 @@ def project_event(event) -> dict:
             data["prompt_text"] = truncate_field(data["prompt_text"], THREAD_TEXT_MAX_CHARS)
         if isinstance(data.get("text"), str):
             data["text"] = truncate_field(data["text"], THREAD_TEXT_MAX_CHARS)
-    elif etype == "assistant.message" and isinstance(data.get("text"), str):
+    elif etype in ("assistant.message", "room.message") and isinstance(data.get("text"), str):
         data["text"] = truncate_field(data["text"], THREAD_TEXT_MAX_CHARS)
     return {
         "seq": event.seq,
